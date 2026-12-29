@@ -157,6 +157,18 @@ label input,label select{font-weight:400;min-height:46px;border:1px solid var(--
   </div>
   <p class="hint">Photos stay in this browser. To find the place name, your coordinates are sent to BigDataCloud. Turn off Place name to stop that.</p>
 </div></dialog>
+<style>
+#dPerm{width:min(400px,calc(100vw - 32px));height:max-content;max-height:calc(100dvh - 32px);margin:auto;border-radius:16px;background:var(--panel);padding:22px}
+#dPerm h2{font-size:24px;margin-bottom:8px}#dPerm p{margin:0 0 14px}#dPerm ol{margin:0 0 16px;padding-left:1.3em}#dPerm li{margin-bottom:6px}
+#dPerm button{width:100%;margin-top:8px}#dPerm #permNo{background:none;border:0;color:var(--soft)}
+#gpsText.tap{text-decoration:underline;cursor:pointer}
+</style>
+<dialog id="dPerm" aria-labelledby="hPerm">
+  <h2 id="hPerm">Allow location and camera</h2>
+  <p id="permText">Your phone will ask twice. Tap <b>Allow</b> both times so each photo gets its latitude and longitude.</p>
+  <ol id="permSteps" hidden></ol>
+  <button id="permYes" class="main">Allow location</button><button id="permNo">Not now</button>
+</dialog>
 <div id="toast" role="status" hidden></div>
 
 <script>
@@ -185,17 +197,33 @@ function status(){
   if(f){c=f.acc<=30?'ok':'wait';t=`Location ready, within ${Math.round(f.acc)} m`+(f.acc>30?'. Move to open sky for better accuracy':'')}
   else if(geoErr){c='bad';t=geoErr}
   else if(watch===null){c='';t='Location not started'}
-  $('dot').className=c;if($('gpsText').textContent!==t)$('gpsText').textContent=t;
+  $('gpsText').className=denied&&!f?'tap':'';$('dot').className=c;if($('gpsText').textContent!==t)$('gpsText').textContent=t;
 }
 function onFix(p){
   const c=p.coords;fix={lat:c.latitude,lng:c.longitude,acc:c.accuracy,alt:c.altitude,ts:Date.now()};geoErr='';lookup();status();preview();
+}
+const iOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+/* Ask for location on its own and wait for the answer: iOS can drop a prompt that competes with the camera's. */
+let denied=false;
+const askLocation=()=>new Promise(done=>{
+  if(!navigator.geolocation){geoErr='This browser has no location support';status();return done(false)}
+  const cap=setTimeout(()=>done(false),30000),end=v=>{clearTimeout(cap);done(v)};
+  navigator.geolocation.getCurrentPosition(p=>{denied=false;onFix(p);end(true)},e=>{denied=e.code===1;end(false)},{enableHighAccuracy:false,maximumAge:0,timeout:15000});
+});
+function popup(blocked){
+  $('hPerm').textContent=blocked?'Location is blocked':'Allow location and camera';
+  $('permYes').textContent=blocked?'Try again':'Allow location';
+  $('permText').hidden=blocked;$('permSteps').hidden=!blocked;
+  const steps=iOS?['Open the iPhone Settings app, then Privacy & Security, then Location Services, and turn it on.','In the same list, open Safari Websites (or the browser you use) and choose While Using the App.','In Safari, tap the page menu beside the address, open Website Settings and set Location to Allow.','Come back here and reload the page.']:['Turn on Location in your phone settings.','Tap the icon beside the web address, open Permissions and allow Location.','Come back here and reload the page.'];
+  $('permSteps').replaceChildren(...steps.map(t=>{const l=document.createElement('li');l.textContent=t;return l}));
+  if(!$('dPerm').open)$('dPerm').showModal();
 }
 function locate(){
   if(!navigator.geolocation){geoErr='This browser has no location support';return status()}
   if(watch!==null)navigator.geolocation.clearWatch(watch);
   geoErr='';
   watch=navigator.geolocation.watchPosition(onFix,e=>{
-    if(e.code===1){fix=null;geoErr='Location is blocked. Allow it in your browser settings'}
+    if(e.code===1){fix=null;denied=true;geoErr='Location is blocked. Tap here to fix it'}
     else if(e.code===2)geoErr='No location signal. Turn on GPS';
     status();
   },{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
@@ -279,6 +307,7 @@ Promise.all([400,600,800].map(w=>document.fonts?.load(w+' 20px Overpass'))).then
 const NOCAM="The live camera or location can't run in this window. Open this page at its own https address, or stamp a photo you already have.";
 function stop(){stream?.getTracks().forEach(t=>t.stop());stream=null}
 async function start(){
+  if(!live()){$('start').disabled=true;$('start').textContent='Asking for location…';await askLocation();$('start').textContent='Start camera';$('start').disabled=false}
   locate();
   if(!navigator.mediaDevices?.getUserMedia)return failCam();
   stop();$('start').disabled=true;
@@ -296,7 +325,11 @@ function failCam(e){
   stop();
   idle(self!==top?NOCAM:e?.name==='NotAllowedError'?'Camera access is blocked. Allow it for this site in your browser settings, then start again.':e?.name==='NotFoundError'?'No camera found on this device. You can still stamp a photo you already have.':e?.name==='NotReadableError'?'Another app is using the camera. Close it, then start again.':NOCAM);
 }
-$('start').onclick=start;
+const begin=async()=>{await start();if(denied)popup(true)};
+$('start').onclick=begin;
+$('permYes').onclick=()=>{$('dPerm').close();begin()};
+$('permNo').onclick=()=>$('dPerm').close();
+$('gpsText').onclick=()=>{if(denied)popup(true)};
 $('flip').onclick=()=>{front=!front;start()};
 $('torch').onclick=async()=>{const on=$('torch').ariaPressed!=='true';try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:on}]});$('torch').ariaPressed=String(on)}catch{toast("The flashlight can't be used right now")}};
 let wait=0;$('timer').onclick=()=>{wait={0:3,3:10,10:0}[wait];$('timerN').textContent=wait?wait+'s':'';$('timer').ariaLabel=wait?`Self-timer ${wait} seconds`:'Self-timer off'};
@@ -304,7 +337,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&stream&&!
 
 let shooting=false;
 $('shoot').onclick=async()=>{
-  if(!stream)return start();
+  if(!stream)return begin();
   if(shooting||!video.videoWidth)return;
   shooting=true;
   try{
@@ -439,6 +472,7 @@ let dl=null;const hosted=!!window.claude?.use;
 if(hosted){$('introText').textContent="This is a preview, so the camera and live location are off here. They work once the page has its own https address. For now, try it on a photo you already have.";$('start').textContent='Choose a photo';$('start').onclick=$('shoot').onclick=()=>$('file').click();claude.use('downloads').then(d=>dl=d,()=>{})}
 $('save').onclick=async()=>{
   if(hosted){if(!dl)return toast("Saving isn't available in this window. Press and hold the photo to save it");try{await dl.save({filename:name(cur),data:cur.out})}catch{toast('Photo not saved')}return}
+  if(iOS&&!$('share').hidden){toast('Tap Save Image to add it to Photos');try{await navigator.share({files:[asFile(cur)]})}catch(e){if(e.name!=='AbortError')toast("Saving didn't open. Press and hold the photo to save it")}return}
   const a=document.createElement('a');a.href=url(cur);a.download=name(cur);document.body.append(a);a.click();a.remove();toast('Photo saved to your downloads');
 };
 const asFile=p=>new File([p.out],name(p),{type:'image/jpeg'});
@@ -459,7 +493,10 @@ $('openGal').onclick=()=>{gallery();$('dGal').showModal()};
 $('openSet').onclick=()=>$('dSet').showModal();
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 $('dShot').addEventListener('close',()=>{if($('dGal').open)gallery()});
-if(self===top)navigator.permissions?.query({name:'camera'}).then(r=>{if(r.state==='granted')start()},()=>{});
+if(self===top){
+  const q=navigator.permissions?.query({name:'camera'});
+  if(q)q.then(r=>r.state==='granted'?start():popup(false),()=>popup(false));else popup(false);
+}
 }
 </script>
 </body>
